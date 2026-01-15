@@ -1,0 +1,249 @@
+# Codex Prompt: Construction Photo “Vantage Time Machine” (MVP)
+
+## Context
+I take 100+ iPhone photos/week of houses under construction. I currently store them as folders on a server: one folder per site visit, each folder prefixed with a date code like `260115` (YYMMDD). Total library is currently ~3k photos and growing.
+
+## Primary Problem
+It’s hard to retrieve “the right photo”:
+- Same area/viewpoint over time
+- See what’s behind/under something at later stages (framing → MEP → drywall → finish)
+- Avoid spending time opening/closing folders and hunting manually
+
+## Core Goal (MVP)
+Build a desktop-first web app that lets me:
+1. Pick any photo (or any “vantage” cluster)
+2. Browse the **same place/viewpoint over time** via a timeline (“Time Machine scrubber”)
+3. Avoid manual sorting/tagging and avoid 3D scans
+
+## Key Insight / Approach
+Pure “similar image” fails during framing because many rooms look alike and viewpoints vary. We need a hybrid model:
+- Use **visit folders + time adjacency** to create within-visit **microclusters** (weak spatial proxy)
+- Compute embeddings for representative photos
+- Match microclusters across **nearby visits only** using conservative gates (mutual nearest neighbors + ratio test)
+- Chain matches into **tracks** (vantage tracks) that are the unit of “scrub over time”
+
+## Non-Goals
+- Perfect room labeling
+- GPS-based location (unless GPS provides additional granularity to location matching)
+- 3D scanning or AR capture
+- Forcing a new photo-taking process (we can tweak photo-taking process if helpful for efficacy)
+
+## Constraints
+- Photos are iPhone only (multiple lenses/zooms).
+- Viewpoints are highly variable.
+- During framing, many rooms look similar (high ambiguity).
+- Desktop is a must; phone is “nice later.”
+- Storage location does not matter (local folders or cloud object storage OK); solution should work with a filesystem root today.
+- Minimize manual work; allow optional manual corrections later but do not require it.
+
+## Deliverables Requested from Codex
+1. Implement an **indexer + DB schema + clustering/matching pipeline** for the MVP.
+2. Provide a minimal desktop web UI:
+   - Project selector
+   - Track list (auto-generated “vantages”)
+   - Track viewer: main image + timeline scrubber (by visit date) + next/prev
+   - “Start from this photo” → jump into nearest track(s) (or create a new pinned track)
+3. Include basic evaluation/debug outputs so we can tune thresholds:
+   - Track length distribution
+   - Match score histograms
+   - Ambiguous matches list (ratio test failures)
+4. Code should be clean, documented, and runnable locally. Prefer minimal dependencies.
+
+## Suggested Tech (feel free to adjust)
+- DB: SQLite for MVP (migrateable to Postgres)
+- Backend: Node/TypeScript (or Python) — choose what’s fastest/cleanest
+- Embeddings: CLIP-like model; can be local inference or via a service; store vectors and build ANN index (FAISS or equivalent)
+- UI: simple web app (Next.js/React or similar)
+
+---
+
+# Data Model (Tables + Fields)
+
+## project
+- project_id (PK)
+- name (text)
+- root_uri (text) — local path or `s3://bucket/prefix`
+- created_at (ts)
+- updated_at (ts)
+
+## visit
+- visit_id (PK)
+- project_id (FK → project.project_id)
+- visit_code (text) — e.g. "260115"
+- visit_date (date)
+- source_uri (text) — folder for the visit
+- ingested_at (ts)
+Constraints:
+- UNIQUE(project_id, visit_code)
+Indexes:
+- (project_id, visit_date)
+
+## photo
+- photo_id (PK)
+- project_id (FK)
+- visit_id (FK)
+- uri (text) — file path/uri
+- sha256 (text) — dedupe/stable ID
+- captured_at (ts) — EXIF DateTimeOriginal preferred
+- sequence_in_visit (int) — order by captured_at, tiebreak filename
+- width (int)
+- height (int)
+- orientation (int, nullable)
+- device_model (text, nullable)
+- focal_length_35mm (real, nullable) — preferred for iPhone lens bucketing
+- focal_length_mm (real, nullable)
+- lens_bucket (text) — 0.5x|1x|2x|3x|unknown
+- gps_lat (real, nullable)
+- gps_lon (real, nullable)
+- gps_acc_m (real, nullable)
+- quality_blur (real, nullable) — optional
+- quality_exposure (real, nullable) — optional
+- created_at (ts)
+Constraints:
+- UNIQUE(uri) and/or UNIQUE(sha256)
+Indexes:
+- (visit_id, captured_at)
+- (project_id, captured_at)
+- (project_id, lens_bucket, captured_at)
+
+## embedding
+- embedding_id (PK)
+- photo_id (FK → photo.photo_id)
+- model (text) — e.g. clip-vit-l-14
+- dims (int)
+- vector (blob) — float32 packed, or store vector_uri externally
+- l2_norm (real, optional)
+- created_at (ts)
+Constraints:
+- UNIQUE(photo_id, model)
+
+## microcluster
+Within-visit burst clusters based on time adjacency (weak spatial proxy).
+- microcluster_id (PK)
+- project_id (FK)
+- visit_id (FK)
+- lens_bucket (text)
+- start_photo_id (FK → photo.photo_id)
+- end_photo_id (FK → photo.photo_id)
+- start_captured_at (ts)
+- end_captured_at (ts)
+- photo_count (int)
+- rep_photo_id (FK → photo.photo_id)
+- rep_embedding_id (FK → embedding.embedding_id)
+- created_at (ts)
+Indexes:
+- (visit_id, start_captured_at)
+- (project_id, visit_id, lens_bucket)
+
+## microcluster_photo
+- microcluster_id (FK)
+- photo_id (FK)
+- seq_in_cluster (int)
+- is_rep (bool)
+PK:
+- (microcluster_id, photo_id)
+
+## track
+Vantage track over time (“Time Machine” unit).
+- track_id (PK)
+- project_id (FK)
+- name (text, nullable)
+- seed_microcluster_id (FK → microcluster.microcluster_id, nullable)
+- is_pinned (bool)
+- created_at (ts)
+- updated_at (ts)
+Indexes:
+- (project_id, is_pinned)
+
+## track_node
+- track_node_id (PK)
+- track_id (FK)
+- visit_id (FK)
+- microcluster_id (FK)
+- match_score (real)
+- match_cosine (real)
+- match_gap_visits (int)
+- match_method (text) — auto|manual
+- created_at (ts)
+Constraints:
+- UNIQUE(track_id, visit_id)
+Indexes:
+- (microcluster_id)
+
+## microcluster_match (optional but recommended for tuning)
+- match_id (PK)
+- project_id (FK)
+- from_microcluster_id (FK)
+- to_microcluster_id (FK)
+- from_visit_id (FK)
+- to_visit_id (FK)
+- lens_bucket_same (bool)
+- visit_delta (int)
+- cosine (real)
+- rank_from (int)
+- rank_to (int)
+- mutual_nn (bool)
+- ratio_best_to_second (real)
+- accepted (bool)
+- created_at (ts)
+Indexes:
+- (from_microcluster_id)
+- (to_microcluster_id)
+- (project_id, cosine)
+
+---
+
+# Algorithm Requirements (MVP)
+
+## Lens bucketing
+Use focal_length_35mm if present:
+- 0.5x: 12–18mm equiv
+- 1x: 22–32mm
+- 2x: 45–60mm
+- 3x: 70–90mm
+Else unknown.
+
+Prefer same lens_bucket matches; allow cross-bucket only if necessary and with higher thresholds.
+
+## Microcluster segmentation (within visit)
+- Start new microcluster if time gap between consecutive photos > 25 seconds
+- Start new microcluster if lens_bucket changes AND time gap > 8 seconds
+- Mark “strong” microclusters where photo_count >= 3
+
+## Cross-visit matching window
+Only match within nearby visits:
+- visit_delta ∈ {+1, +2, +3} (next 1–3 visits)
+or
+- abs(days) <= 21
+
+## Similarity thresholds (cosine on embeddings)
+- Same lens_bucket: accept >= 0.30, strong >= 0.33
+- Cross lens_bucket: accept >= 0.34, strong >= 0.37
+
+## Ambiguity rejection
+Mandatory:
+- Mutual nearest neighbor (top-K=25): A in B’s top-K AND B in A’s top-K
+- Ratio test: best/second_best >= 1.06; else reject as ambiguous
+
+## Track building
+- Initialize tracks from strong microclusters that have a strong match to a nearby visit
+- Extend tracks forward visit-by-visit; allow skipping up to 2 visits (visit_delta up to 3) with penalty
+- Scoring:
+  final = cosine + (same_bucket ? 0.01 : 0) - 0.02*(visit_delta-1)
+- Store accepted edges in track_node; store all candidates in microcluster_match if enabled
+
+---
+
+# UX Requirements (Desktop MVP)
+- Project selection
+- “Tracks” list with a thumbnail (rep image) and date span
+- Track viewer:
+  - Main image
+  - Timeline scrubber (by visit_date)
+  - Next/prev visit buttons
+  - Alternate candidates (top 5) when ambiguous
+- “Start from this photo”:
+  - Find the photo’s microcluster
+  - Show top candidate tracks (or create a new pinned track)
+
+---

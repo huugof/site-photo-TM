@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Photo Vector Time Machine</title>
+    <link rel="stylesheet" href="/static/style.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div>
+        <h1>Photo Vector Time Machine</h1>
+        <p class="muted">Tracks are auto-built viewpoints across visits.</p>
+      </div>
+      <div class="controls">
+        <label>
+          Project
+          <select id="projectSelect"></select>
+        </label>
+        <button id="reloadTracks">Reload</button>
+      </div>
+    </header>
+
+    <main class="layout">
+      <section class="tracks">
+        <h2>Tracks</h2>
+        <div id="trackList" class="track-list"></div>
+      </section>
+
+      <section class="viewer">
+        <div class="viewer-header">
+          <h2>Track Viewer</h2>
+          <div class="viewer-actions">
+            <button id="pinTrack">Pin From This Photo</button>
+          </div>
+        </div>
+        <div id="viewerEmpty" class="empty">Select a track to view.</div>
+        <div id="viewerBody" class="viewer-body hidden">
+          <div class="image-wrapper">
+            <img id="mainImage" alt="Track frame" />
+          </div>
+          <div class="timeline">
+            <button id="prevBtn">Prev</button>
+            <input id="timelineSlider" type="range" min="0" max="0" value="0" />
+            <button id="nextBtn">Next</button>
+          </div>
+          <div id="timelineMeta" class="meta"></div>
+        </div>
+        <div class="start-from">
+          <h3>Start From Photo</h3>
+          <div>
+            <input id="photoIdInput" placeholder="Photo ID" />
+            <button id="loadPhoto">Load Photo</button>
+          </div>
+          <div id="photoDetails" class="meta"></div>
+        </div>
+      </section>
+    </main>
+
+    <script src="/static/app.js"></script>
+  </body>
+</html>
